@@ -35,12 +35,13 @@ Copy `.env.example` thành `.env` rồi điền các thông tin sau:
 python gui.py
 ```
 
-Hoặc trên Windows, bấm đúp vào file `run_gui.bat`.
+Hoặc trên Windows, bấm đúp vào file `RUN.bat`.
 
 Trong giao diện GUI bạn có thể:
 - **Tab `OCI & Keys (.env)`**: Nhập trực tiếp hoặc dán **OCI Configuration file preview** + **Private Key (`.pem`)** để lưu vào `~/.oci/config`, và điền các OCID / `SSH_PUBLIC_KEY` rồi bấm **Lưu cấu hình (`.env`)**.
 - **Tab `Cấu hình VPS & Notify`**: Tùy chỉnh Shape, OCPU, RAM, thời gian thử lại, và Token/Webhook của Telegram/Discord (có nút **Gửi thử thông báo**).
 - **Tab `Điều khiển & Log`**: Kiểm tra cấu hình, Bắt đầu / Dừng bot bất cứ lúc nào và theo dõi log trực tiếp theo thời gian thực.
+- **Tab `Lịch sử chạy`**: Xem tổng số lần thử, tổng thời gian đã canh và chi tiết từng phiên chạy (`history.json`).
 
 ## 5. Kiểm tra cấu hình & Chạy bằng CLI
 

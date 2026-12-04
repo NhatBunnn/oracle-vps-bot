@@ -113,6 +113,7 @@ class OracleBotApp(ctk.CTk):
         self._attach_logger()
         self._load_env_into_ui()
         self._load_oci_config_into_ui(silent=True)
+        self._refresh_history_ui()
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(100, self._poll_queues)
@@ -159,6 +160,7 @@ class OracleBotApp(ctk.CTk):
             ("dashboard", "⚡  Điều khiển & Log"),
             ("keys", "🔑  OCI & Keys (.env)"),
             ("vps", "⚙  Cấu hình VPS & Notify"),
+            ("history", "📊  Lịch sử chạy"),
         ]
         for idx, (key, label) in enumerate(nav_items, start=1):
             btn = ctk.CTkButton(
@@ -210,6 +212,7 @@ class OracleBotApp(ctk.CTk):
         self._build_dashboard_tab()
         self._build_keys_tab()
         self._build_vps_tab()
+        self._build_history_tab()
         self._select_tab("dashboard")
 
     def _select_tab(self, tab_key: str) -> None:
@@ -542,6 +545,153 @@ class OracleBotApp(ctk.CTk):
         ).pack(side="right")
 
     # ------------------------------------------------------------------
+    # Tab 4: Run History
+    # ------------------------------------------------------------------
+    def _build_history_tab(self) -> None:
+        frame = ctk.CTkFrame(self.main_area, fg_color="transparent")
+        frame.grid_columnconfigure(0, weight=1)
+        frame.grid_rowconfigure(2, weight=1)
+        self.frames["history"] = frame
+
+        cards_row = ctk.CTkFrame(frame, fg_color="transparent")
+        cards_row.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        cards_row.grid_columnconfigure((0, 1, 2), weight=1, uniform="hstat")
+
+        self.hist_total_attempts = self._make_stat_card(
+            cards_row, 0, "TỔNG SỐ LẦN THỬ", "0", "Tích lũy tất cả phiên"
+        )
+        self.hist_total_time = self._make_stat_card(
+            cards_row, 1, "TỔNG THỜI GIAN CANH", "0s", "Tổng thời gian đã chạy"
+        )
+        self.hist_last_time = self._make_stat_card(
+            cards_row, 2, "LẦN THỬ GẦN NHẤT", "Chưa có", "Lưu tự động tại history.json"
+        )
+
+        actions = ctk.CTkFrame(frame, corner_radius=10)
+        actions.grid(row=1, column=0, sticky="ew", pady=(0, 14))
+
+        ctk.CTkLabel(
+            actions,
+            text="Lịch sử các phiên chạy gần đây (tối đa 100 phiên)",
+            font=ctk.CTkFont(size=13, weight="bold"),
+        ).pack(side="left", padx=14, pady=12)
+
+        ctk.CTkButton(
+            actions,
+            text="🗑  Xóa lịch sử",
+            height=34,
+            width=120,
+            fg_color=("#DC2626", "#B91C1C"),
+            hover_color=("#B91C1C", "#991B1B"),
+            command=self._clear_history_confirm,
+        ).pack(side="right", padx=(6, 14), pady=10)
+
+        ctk.CTkButton(
+            actions,
+            text="↻  Làm mới",
+            height=34,
+            width=110,
+            command=self._refresh_history_ui,
+        ).pack(side="right", padx=6, pady=10)
+
+        self.history_list = ctk.CTkScrollableFrame(frame, corner_radius=10)
+        self.history_list.grid(row=2, column=0, sticky="nsew")
+        self.history_list.grid_columnconfigure(0, weight=1)
+
+    def _refresh_history_ui(self) -> None:
+        hist = bot.load_history()
+        total_attempts = int(hist.get("total_attempts", 0))
+        total_runtime = int(hist.get("total_runtime_seconds", 0))
+        last_at = str(hist.get("last_attempt_at", "")).strip()
+        sessions = list(hist.get("sessions", []))
+
+        self.hist_total_attempts[0].configure(text=str(total_attempts))
+        self.hist_total_time[0].configure(text=bot.format_duration(total_runtime))
+        self.hist_last_time[0].configure(text=last_at if last_at else "Chưa có")
+
+        if not self._is_running():
+            self.card_attempts[0].configure(text=f"0 (Tổng: {total_attempts})")
+            self.card_attempts[1].configure(
+                text=f"Gần nhất: {last_at}" if last_at else "Chưa chạy"
+            )
+
+        for child in self.history_list.winfo_children():
+            child.destroy()
+
+        if not sessions:
+            ctk.CTkLabel(
+                self.history_list,
+                text="Chưa có dữ liệu lịch sử. Hãy chạy bot để bắt đầu ghi nhận.",
+                font=ctk.CTkFont(size=13),
+                text_color=("gray45", "gray60"),
+            ).pack(pady=30)
+            return
+
+        badge_map = {
+            "success": ("Thành công", "#4ADE80"),
+            "stopped": ("Đã dừng", "#94A3B8"),
+            "error": ("Gặp lỗi", "#F87171"),
+            "running": ("Đang chạy", "#60A5FA"),
+        }
+
+        for idx, sess in enumerate(reversed(sessions[-50:])):
+            row = ctk.CTkFrame(self.history_list, corner_radius=8)
+            row.grid(row=idx, column=0, sticky="ew", padx=6, pady=4)
+            row.grid_columnconfigure(1, weight=1)
+
+            result_key = str(sess.get("result", "stopped"))
+            badge_text, badge_color = badge_map.get(result_key, ("Đã dừng", "#94A3B8"))
+
+            ctk.CTkLabel(
+                row,
+                text=f"● {badge_text}",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=badge_color,
+                width=110,
+                anchor="w",
+            ).grid(row=0, column=0, padx=(12, 8), pady=(10, 2), sticky="w")
+
+            started = sess.get("started_at", "?")
+            ended = sess.get("ended_at", "?")
+            duration = bot.format_duration(int(sess.get("duration_seconds", 0)))
+            attempts = int(sess.get("attempts", 0))
+
+            ctk.CTkLabel(
+                row,
+                text=f"{started}  →  {ended}   ({duration})",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                anchor="w",
+            ).grid(row=0, column=1, padx=4, pady=(10, 2), sticky="w")
+
+            ctk.CTkLabel(
+                row,
+                text=f"{attempts} lần thử",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=("#1D4ED8", "#93C5FD"),
+            ).grid(row=0, column=2, padx=(8, 12), pady=(10, 2), sticky="e")
+
+            name = sess.get("display_name", "")
+            shape = sess.get("shape", "")
+            note = sess.get("note", "")
+            sub_parts = [p for p in (name, shape, note) if p]
+            ctk.CTkLabel(
+                row,
+                text=" • ".join(sub_parts) if sub_parts else "—",
+                font=ctk.CTkFont(size=11),
+                text_color=("gray40", "gray65"),
+                anchor="w",
+            ).grid(row=1, column=0, columnspan=3, padx=12, pady=(0, 8), sticky="w")
+
+    def _clear_history_confirm(self) -> None:
+        if messagebox.askyesno(
+            "Xóa lịch sử",
+            "Bạn có chắc muốn xóa toàn bộ lịch sử số lần thử và thời gian chạy?",
+        ):
+            bot.clear_history()
+            self._refresh_history_ui()
+            bot.logger.info("Đã xóa toàn bộ lịch sử chạy.")
+
+    # ------------------------------------------------------------------
     # Tab 3: VPS Specs & Notifications
     # ------------------------------------------------------------------
     def _build_vps_tab(self) -> None:
@@ -646,6 +796,153 @@ class OracleBotApp(ctk.CTk):
             hover_color=("#15803D", "#166534"),
             command=self._save_env_from_ui,
         ).pack(side="right")
+
+    # ------------------------------------------------------------------
+    # Tab 4: Run History
+    # ------------------------------------------------------------------
+    def _build_history_tab(self) -> None:
+        frame = ctk.CTkFrame(self.main_area, fg_color="transparent")
+        frame.grid_columnconfigure(0, weight=1)
+        frame.grid_rowconfigure(2, weight=1)
+        self.frames["history"] = frame
+
+        cards_row = ctk.CTkFrame(frame, fg_color="transparent")
+        cards_row.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        cards_row.grid_columnconfigure((0, 1, 2), weight=1, uniform="hstat")
+
+        self.hist_total_attempts = self._make_stat_card(
+            cards_row, 0, "TỔNG SỐ LẦN THỬ", "0", "Tích lũy tất cả phiên"
+        )
+        self.hist_total_time = self._make_stat_card(
+            cards_row, 1, "TỔNG THỜI GIAN CANH", "0s", "Tổng thời gian đã chạy"
+        )
+        self.hist_last_time = self._make_stat_card(
+            cards_row, 2, "LẦN THỬ GẦN NHẤT", "Chưa có", "Lưu tự động tại history.json"
+        )
+
+        actions = ctk.CTkFrame(frame, corner_radius=10)
+        actions.grid(row=1, column=0, sticky="ew", pady=(0, 14))
+
+        ctk.CTkLabel(
+            actions,
+            text="Lịch sử các phiên chạy gần đây (tối đa 100 phiên)",
+            font=ctk.CTkFont(size=13, weight="bold"),
+        ).pack(side="left", padx=14, pady=12)
+
+        ctk.CTkButton(
+            actions,
+            text="🗑  Xóa lịch sử",
+            height=34,
+            width=120,
+            fg_color=("#DC2626", "#B91C1C"),
+            hover_color=("#B91C1C", "#991B1B"),
+            command=self._clear_history_confirm,
+        ).pack(side="right", padx=(6, 14), pady=10)
+
+        ctk.CTkButton(
+            actions,
+            text="↻  Làm mới",
+            height=34,
+            width=110,
+            command=self._refresh_history_ui,
+        ).pack(side="right", padx=6, pady=10)
+
+        self.history_list = ctk.CTkScrollableFrame(frame, corner_radius=10)
+        self.history_list.grid(row=2, column=0, sticky="nsew")
+        self.history_list.grid_columnconfigure(0, weight=1)
+
+    def _refresh_history_ui(self) -> None:
+        hist = bot.load_history()
+        total_attempts = int(hist.get("total_attempts", 0))
+        total_runtime = int(hist.get("total_runtime_seconds", 0))
+        last_at = str(hist.get("last_attempt_at", "")).strip()
+        sessions = list(hist.get("sessions", []))
+
+        self.hist_total_attempts[0].configure(text=str(total_attempts))
+        self.hist_total_time[0].configure(text=bot.format_duration(total_runtime))
+        self.hist_last_time[0].configure(text=last_at if last_at else "Chưa có")
+
+        if not self._is_running():
+            self.card_attempts[0].configure(text=f"0 (Tổng: {total_attempts})")
+            self.card_attempts[1].configure(
+                text=f"Gần nhất: {last_at}" if last_at else "Chưa chạy"
+            )
+
+        for child in self.history_list.winfo_children():
+            child.destroy()
+
+        if not sessions:
+            ctk.CTkLabel(
+                self.history_list,
+                text="Chưa có dữ liệu lịch sử. Hãy chạy bot để bắt đầu ghi nhận.",
+                font=ctk.CTkFont(size=13),
+                text_color=("gray45", "gray60"),
+            ).pack(pady=30)
+            return
+
+        badge_map = {
+            "success": ("Thành công", "#4ADE80"),
+            "stopped": ("Đã dừng", "#94A3B8"),
+            "error": ("Gặp lỗi", "#F87171"),
+            "running": ("Đang chạy", "#60A5FA"),
+        }
+
+        for idx, sess in enumerate(reversed(sessions[-50:])):
+            row = ctk.CTkFrame(self.history_list, corner_radius=8)
+            row.grid(row=idx, column=0, sticky="ew", padx=6, pady=4)
+            row.grid_columnconfigure(1, weight=1)
+
+            result_key = str(sess.get("result", "stopped"))
+            badge_text, badge_color = badge_map.get(result_key, ("Đã dừng", "#94A3B8"))
+
+            ctk.CTkLabel(
+                row,
+                text=f"● {badge_text}",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=badge_color,
+                width=110,
+                anchor="w",
+            ).grid(row=0, column=0, padx=(12, 8), pady=(10, 2), sticky="w")
+
+            started = sess.get("started_at", "?")
+            ended = sess.get("ended_at", "?")
+            duration = bot.format_duration(int(sess.get("duration_seconds", 0)))
+            attempts = int(sess.get("attempts", 0))
+
+            ctk.CTkLabel(
+                row,
+                text=f"{started}  →  {ended}   ({duration})",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                anchor="w",
+            ).grid(row=0, column=1, padx=4, pady=(10, 2), sticky="w")
+
+            ctk.CTkLabel(
+                row,
+                text=f"{attempts} lần thử",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=("#1D4ED8", "#93C5FD"),
+            ).grid(row=0, column=2, padx=(8, 12), pady=(10, 2), sticky="e")
+
+            name = sess.get("display_name", "")
+            shape = sess.get("shape", "")
+            note = sess.get("note", "")
+            sub_parts = [p for p in (name, shape, note) if p]
+            ctk.CTkLabel(
+                row,
+                text=" • ".join(sub_parts) if sub_parts else "—",
+                font=ctk.CTkFont(size=11),
+                text_color=("gray40", "gray65"),
+                anchor="w",
+            ).grid(row=1, column=0, columnspan=3, padx=12, pady=(0, 8), sticky="w")
+
+    def _clear_history_confirm(self) -> None:
+        if messagebox.askyesno(
+            "Xóa lịch sử",
+            "Bạn có chắc muốn xóa toàn bộ lịch sử số lần thử và thời gian chạy?",
+        ):
+            bot.clear_history()
+            self._refresh_history_ui()
+            bot.logger.info("Đã xóa toàn bộ lịch sử chạy.")
 
     def _add_form_row(
         self,
@@ -1017,11 +1314,24 @@ class OracleBotApp(ctk.CTk):
     def _handle_status(self, payload: dict) -> None:
         state = payload.get("state")
         attempt = payload.get("attempt")
+        total_attempts = payload.get("total_attempts")
+        elapsed_seconds = payload.get("elapsed_seconds")
         if attempt is not None:
             ad = payload.get("ad", "")
-            self.card_attempts[0].configure(text=str(attempt))
+            if total_attempts is not None:
+                self.card_attempts[0].configure(text=f"{attempt} (Tổng: {total_attempts})")
+            else:
+                self.card_attempts[0].configure(text=str(attempt))
+            sub_parts = []
             if ad:
-                self.card_attempts[1].configure(text=f"AD gần nhất: {ad}")
+                sub_parts.append(f"AD: {ad}")
+            if elapsed_seconds is not None:
+                sub_parts.append(f"Đã chạy: {bot.format_duration(int(elapsed_seconds))}")
+            if sub_parts:
+                self.card_attempts[1].configure(text=" • ".join(sub_parts))
+
+        if state in ("running", "success", "error", "stopped", "finished"):
+            self._refresh_history_ui()
 
         if state == "running":
             self.countdown_remaining = 0

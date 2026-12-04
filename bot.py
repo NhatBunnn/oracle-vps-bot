@@ -1,4 +1,5 @@
 import argparse
+import json
 import logging
 import os
 import random
@@ -6,6 +7,8 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 import oci
@@ -252,6 +255,71 @@ def is_retryable_error(err: oci.exceptions.ServiceError) -> bool:
     return False
 
 
+HISTORY_PATH = Path(__file__).resolve().parent / "history.json"
+
+
+def _now_str() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def format_duration(seconds: int) -> str:
+    """Format elapsed seconds into a human-readable string."""
+    seconds = max(0, int(seconds))
+    hours, rem = divmod(seconds, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}h {minutes:02d}m {secs:02d}s"
+    if minutes > 0:
+        return f"{minutes}m {secs:02d}s"
+    return f"{secs}s"
+
+
+def load_history() -> Dict[str, object]:
+    """Load persistent attempt and runtime history from history.json."""
+    default: Dict[str, object] = {
+        "total_attempts": 0,
+        "total_runtime_seconds": 0,
+        "last_attempt_at": "",
+        "sessions": [],
+    }
+    if not HISTORY_PATH.exists():
+        return default
+    try:
+        data = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return default
+        return {
+            "total_attempts": int(data.get("total_attempts", 0)),
+            "total_runtime_seconds": int(data.get("total_runtime_seconds", 0)),
+            "last_attempt_at": str(data.get("last_attempt_at", "")),
+            "sessions": list(data.get("sessions", [])),
+        }
+    except Exception:
+        return default
+
+
+def save_history(history: Dict[str, object]) -> None:
+    """Persist attempt and runtime history to history.json."""
+    try:
+        HISTORY_PATH.write_text(
+            json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except Exception as exc:
+        logger.warning("Không lưu được file lịch sử (%s): %s", HISTORY_PATH.name, exc)
+
+
+def clear_history() -> None:
+    """Reset history.json to empty defaults."""
+    save_history(
+        {
+            "total_attempts": 0,
+            "total_runtime_seconds": 0,
+            "last_attempt_at": "",
+            "sessions": [],
+        }
+    )
+
+
 def _emit_status(
     on_status: Optional[Callable[[Dict[str, object]], None]], **payload: object
 ) -> None:
@@ -284,7 +352,38 @@ def run_sniper(
         ", ".join(ads),
     )
 
+    history = load_history()
+    base_runtime = int(history.get("total_runtime_seconds", 0))
+    session_start_ts = time.time()
+    session_record: Dict[str, object] = {
+        "started_at": _now_str(),
+        "ended_at": _now_str(),
+        "duration_seconds": 0,
+        "attempts": 0,
+        "result": "running",
+        "display_name": cfg.display_name,
+        "shape": cfg.shape,
+        "note": "",
+    }
+    sessions = list(history.get("sessions", []))
+    sessions.append(session_record)
+    history["sessions"] = sessions[-100:]
+    save_history(history)
+
     attempt = 0
+
+    def _sync_history(result: str = "running", note: str = "") -> int:
+        elapsed = int(time.time() - session_start_ts)
+        session_record["ended_at"] = _now_str()
+        session_record["duration_seconds"] = elapsed
+        session_record["attempts"] = attempt
+        session_record["result"] = result
+        if note:
+            session_record["note"] = note
+        history["total_runtime_seconds"] = base_runtime + elapsed
+        save_history(history)
+        return elapsed
+
     while not stop.is_set():
         existing = find_existing_instance(compute_client, cfg)
         if existing:
@@ -294,15 +393,34 @@ def run_sniper(
             )
             logger.info(msg)
             notify(cfg, msg)
-            _emit_status(on_status, state="success", attempt=attempt, message=msg)
+            elapsed = _sync_history("success", f"Đã tồn tại ({existing.lifecycle_state})")
+            _emit_status(
+                on_status,
+                state="success",
+                attempt=attempt,
+                total_attempts=history["total_attempts"],
+                elapsed_seconds=elapsed,
+                message=msg,
+            )
             return True
 
         for ad in ads:
             if stop.is_set():
                 break
             attempt += 1
+            history["total_attempts"] = int(history.get("total_attempts", 0)) + 1
+            history["last_attempt_at"] = _now_str()
+            elapsed = _sync_history("running", f"AD: {ad}")
+
             logger.info("Lần thử #%d tại AD: %s ...", attempt, ad)
-            _emit_status(on_status, state="running", attempt=attempt, ad=ad)
+            _emit_status(
+                on_status,
+                state="running",
+                attempt=attempt,
+                total_attempts=history["total_attempts"],
+                elapsed_seconds=elapsed,
+                ad=ad,
+            )
             try:
                 details = build_launch_details(cfg, ad)
                 resp = compute_client.launch_instance(details)
@@ -323,10 +441,13 @@ def run_sniper(
                 )
                 logger.info(success_msg)
                 notify(cfg, success_msg)
+                elapsed = _sync_history("success", f"AD: {ad} | IP: {ip_text}")
                 _emit_status(
                     on_status,
                     state="success",
                     attempt=attempt,
+                    total_attempts=history["total_attempts"],
+                    elapsed_seconds=elapsed,
                     ad=ad,
                     public_ip=ip_text,
                     message=success_msg,
@@ -345,6 +466,7 @@ def run_sniper(
                             on_status,
                             state="sleeping",
                             attempt=attempt,
+                            total_attempts=history["total_attempts"],
                             wait_seconds=extra_wait,
                         )
                         if stop.wait(extra_wait):
@@ -356,8 +478,14 @@ def run_sniper(
                     )
                     logger.error(err_msg)
                     notify(cfg, f"[Oracle Bot] Dừng bot vì lỗi:\n{err_msg}")
+                    elapsed = _sync_history("error", f"[{exc.status}] {exc.code}")
                     _emit_status(
-                        on_status, state="error", attempt=attempt, message=err_msg
+                        on_status,
+                        state="error",
+                        attempt=attempt,
+                        total_attempts=history["total_attempts"],
+                        elapsed_seconds=elapsed,
+                        message=err_msg,
                     )
                     return False
             except Exception as exc:
@@ -369,13 +497,24 @@ def run_sniper(
         sleep_sec = cfg.retry_interval_seconds + random.randint(0, cfg.retry_jitter_seconds)
         logger.info("Đợi %d giây trước lần thử tiếp theo...", sleep_sec)
         _emit_status(
-            on_status, state="sleeping", attempt=attempt, wait_seconds=sleep_sec
+            on_status,
+            state="sleeping",
+            attempt=attempt,
+            total_attempts=history["total_attempts"],
+            wait_seconds=sleep_sec,
         )
         if stop.wait(sleep_sec):
             break
 
     logger.info("Đã dừng bot theo yêu cầu.")
-    _emit_status(on_status, state="stopped", attempt=attempt)
+    elapsed = _sync_history("stopped", "Người dùng dừng")
+    _emit_status(
+        on_status,
+        state="stopped",
+        attempt=attempt,
+        total_attempts=history["total_attempts"],
+        elapsed_seconds=elapsed,
+    )
     return False
 
 

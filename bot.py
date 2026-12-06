@@ -15,6 +15,8 @@ import oci
 import requests
 from dotenv import load_dotenv
 
+from i18n import set_lang, tr
+
 
 def setup_logging() -> logging.Logger:
     """Configure console and file logging with UTF-8 encoding."""
@@ -66,13 +68,14 @@ class BotConfig:
 def _require_env(name: str) -> str:
     value = os.getenv(name, "").strip()
     if not value or "xxxx" in value:
-        raise ValueError(f"Thiếu hoặc chưa cấu hình biến môi trường: {name}")
+        raise ValueError(tr("bot_missing_env", name=name))
     return value
 
 
 def load_config(dotenv_path: Optional[str] = None) -> BotConfig:
     """Load and validate configuration from .env file."""
     load_dotenv(dotenv_path=dotenv_path, override=True)
+    set_lang(os.getenv("APP_LANG", "en"))
 
     return BotConfig(
         oci_config_file=os.path.expanduser(
@@ -108,7 +111,7 @@ def notify(cfg: BotConfig, message: str) -> None:
                 timeout=10,
             )
         except Exception as exc:
-            logger.warning("Không gửi được thông báo Telegram: %s", exc)
+            logger.warning(tr("bot_tg_fail", exc=exc))
 
     if cfg.discord_webhook_url:
         try:
@@ -118,7 +121,7 @@ def notify(cfg: BotConfig, message: str) -> None:
                 timeout=10,
             )
         except Exception as exc:
-            logger.warning("Không gửi được thông báo Discord: %s", exc)
+            logger.warning(tr("bot_discord_fail", exc=exc))
 
 
 def get_availability_domains(
@@ -133,7 +136,7 @@ def get_availability_domains(
     resp = identity_client.list_availability_domains(cfg.compartment_id)
     ads = [ad.name for ad in resp.data]
     if not ads:
-        raise RuntimeError("Không tìm thấy Availability Domain nào trong compartment.")
+        raise RuntimeError(tr("bot_no_ad"))
     return ads
 
 
@@ -216,26 +219,28 @@ def run_check(
     cfg: BotConfig,
 ) -> None:
     """Validate OCI credentials, ADs, Subnet, Image, and existing instances."""
-    logger.info("Đang kiểm tra kết nối OCI (region: %s)...", oci_cfg.get("region"))
+    logger.info(tr("bot_check_connecting", region=oci_cfg.get("region")))
     ads = get_availability_domains(identity_client, cfg)
-    logger.info("Availability Domains khả dụng: %s", ", ".join(ads))
+    logger.info(tr("bot_check_ads", ads=", ".join(ads)))
 
     subnet = network_client.get_subnet(cfg.subnet_id).data
-    logger.info("Subnet hợp lệ: %s (CIDR: %s)", subnet.display_name, subnet.cidr_block)
+    logger.info(tr("bot_check_subnet", name=subnet.display_name, cidr=subnet.cidr_block))
 
     image = compute_client.get_image(cfg.image_id).data
-    logger.info("Image hợp lệ: %s (%s)", image.display_name, image.operating_system)
+    logger.info(tr("bot_check_image", name=image.display_name, os=image.operating_system))
 
     existing = find_existing_instance(compute_client, cfg)
     if existing:
         logger.warning(
-            "Đã có VPS trùng tên '%s' (OCID: %s, Trạng thái: %s)",
-            existing.display_name,
-            existing.id,
-            existing.lifecycle_state,
+            tr(
+                "bot_check_existing",
+                name=existing.display_name,
+                ocid=existing.id,
+                state=existing.lifecycle_state,
+            )
         )
     else:
-        logger.info("Chưa có VPS nào tên '%s'. Cấu hình sẵn sàng!", cfg.display_name)
+        logger.info(tr("bot_check_ready", name=cfg.display_name))
 
 
 def is_retryable_error(err: oci.exceptions.ServiceError) -> bool:
@@ -305,7 +310,7 @@ def save_history(history: Dict[str, object]) -> None:
             json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8"
         )
     except Exception as exc:
-        logger.warning("Không lưu được file lịch sử (%s): %s", HISTORY_PATH.name, exc)
+        logger.warning(tr("bot_history_save_fail", name=HISTORY_PATH.name, exc=exc))
 
 
 def clear_history() -> None:
@@ -344,12 +349,14 @@ def run_sniper(
 
     ads = get_availability_domains(identity_client, cfg)
     logger.info(
-        "Bắt đầu canh VPS '%s' | Shape: %s (%s OCPU, %s GB RAM) | ADs: %s",
-        cfg.display_name,
-        cfg.shape,
-        cfg.ocpus,
-        cfg.memory_in_gbs,
-        ", ".join(ads),
+        tr(
+            "bot_sniper_start",
+            name=cfg.display_name,
+            shape=cfg.shape,
+            ocpus=cfg.ocpus,
+            ram=cfg.memory_in_gbs,
+            ads=", ".join(ads),
+        )
     )
 
     history = load_history()
@@ -387,13 +394,17 @@ def run_sniper(
     while not stop.is_set():
         existing = find_existing_instance(compute_client, cfg)
         if existing:
-            msg = (
-                f"VPS '{existing.display_name}' đã tồn tại "
-                f"(OCID: {existing.id}, trạng thái: {existing.lifecycle_state}). Dừng bot."
+            msg = tr(
+                "bot_existing_stop",
+                name=existing.display_name,
+                ocid=existing.id,
+                state=existing.lifecycle_state,
             )
             logger.info(msg)
             notify(cfg, msg)
-            elapsed = _sync_history("success", f"Đã tồn tại ({existing.lifecycle_state})")
+            elapsed = _sync_history(
+                "success", tr("bot_existing_note", state=existing.lifecycle_state)
+            )
             _emit_status(
                 on_status,
                 state="success",
@@ -412,7 +423,7 @@ def run_sniper(
             history["last_attempt_at"] = _now_str()
             elapsed = _sync_history("running", f"AD: {ad}")
 
-            logger.info("Lần thử #%d tại AD: %s ...", attempt, ad)
+            logger.info(tr("bot_attempt_ad", attempt=attempt, ad=ad))
             _emit_status(
                 on_status,
                 state="running",
@@ -425,19 +436,21 @@ def run_sniper(
                 details = build_launch_details(cfg, ad)
                 resp = compute_client.launch_instance(details)
                 inst = resp.data
-                logger.info("TẠO VPS THÀNH CÔNG! OCID: %s", inst.id)
+                logger.info(tr("bot_launch_success_log", ocid=inst.id))
 
                 public_ip = get_public_ip(
                     compute_client, network_client, cfg.compartment_id, inst.id
                 )
-                ip_text = public_ip if public_ip else "Đang cấp phát (xem trên Console)"
-                success_msg = (
-                    f"[Oracle Bot] Tạo VPS thành công!\n"
-                    f"Tên: {inst.display_name}\n"
-                    f"AD: {ad}\n"
-                    f"Shape: {cfg.shape} ({cfg.ocpus} OCPU / {cfg.memory_in_gbs} GB)\n"
-                    f"Public IP: {ip_text}\n"
-                    f"OCID: {inst.id}"
+                ip_text = public_ip if public_ip else tr("bot_ip_allocating")
+                success_msg = tr(
+                    "bot_launch_success_msg",
+                    name=inst.display_name,
+                    ad=ad,
+                    shape=cfg.shape,
+                    ocpus=cfg.ocpus,
+                    ram=cfg.memory_in_gbs,
+                    ip=ip_text,
+                    ocid=inst.id,
                 )
                 logger.info(success_msg)
                 notify(cfg, success_msg)
@@ -458,10 +471,10 @@ def run_sniper(
                 if is_retryable_error(exc):
                     extra_wait = 60 if exc.status == 429 else 0
                     logger.warning(
-                        "Chưa có slot [%s - %s]: %s", exc.status, exc.code, exc.message
+                        tr("bot_no_capacity", status=exc.status, code=exc.code, msg=exc.message)
                     )
                     if extra_wait:
-                        logger.warning("Bị rate-limit (429), nghỉ thêm %ds...", extra_wait)
+                        logger.warning(tr("bot_rate_limit", sec=extra_wait))
                         _emit_status(
                             on_status,
                             state="sleeping",
@@ -472,12 +485,14 @@ def run_sniper(
                         if stop.wait(extra_wait):
                             break
                 else:
-                    err_msg = (
-                        f"Lỗi cấu hình/quyền hạn không thể tự phục hồi "
-                        f"[{exc.status} - {exc.code}]: {exc.message}"
+                    err_msg = tr(
+                        "bot_fatal_err",
+                        status=exc.status,
+                        code=exc.code,
+                        msg=exc.message,
                     )
                     logger.error(err_msg)
-                    notify(cfg, f"[Oracle Bot] Dừng bot vì lỗi:\n{err_msg}")
+                    notify(cfg, tr("bot_fatal_notify", err=err_msg))
                     elapsed = _sync_history("error", f"[{exc.status}] {exc.code}")
                     _emit_status(
                         on_status,
@@ -489,13 +504,13 @@ def run_sniper(
                     )
                     return False
             except Exception as exc:
-                logger.warning("Lỗi mạng/tạm thời: %s", exc)
+                logger.warning(tr("bot_network_err", exc=exc))
 
         if stop.is_set():
             break
 
         sleep_sec = cfg.retry_interval_seconds + random.randint(0, cfg.retry_jitter_seconds)
-        logger.info("Đợi %d giây trước lần thử tiếp theo...", sleep_sec)
+        logger.info(tr("bot_wait_next", sec=sleep_sec))
         _emit_status(
             on_status,
             state="sleeping",
@@ -506,8 +521,8 @@ def run_sniper(
         if stop.wait(sleep_sec):
             break
 
-    logger.info("Đã dừng bot theo yêu cầu.")
-    elapsed = _sync_history("stopped", "Người dùng dừng")
+    logger.info(tr("bot_stopped_log"))
+    elapsed = _sync_history("stopped", tr("bot_stopped_note"))
     _emit_status(
         on_status,
         state="stopped",
@@ -519,27 +534,39 @@ def run_sniper(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Oracle Cloud Always Free VPS Sniper Bot"
-    )
+    load_dotenv(override=False)
+    set_lang(os.getenv("APP_LANG", "en"))
+
+    parser = argparse.ArgumentParser(description=tr("bot_cli_desc"))
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Chỉ kiểm tra cấu hình & kết nối OCI, không tạo VPS.",
+        help=tr("bot_cli_check_help"),
+    )
+    parser.add_argument(
+        "--lang",
+        choices=("en", "vi"),
+        default=None,
+        help=tr("bot_cli_lang_help"),
     )
     args = parser.parse_args()
 
     try:
         cfg = load_config()
     except Exception as exc:
-        logger.error("Lỗi cấu hình .env: %s", exc)
+        if args.lang:
+            set_lang(args.lang)
+        logger.error(tr("bot_env_err", exc=exc))
         sys.exit(1)
+
+    if args.lang:
+        set_lang(args.lang)
 
     try:
         oci_cfg = oci.config.from_file(cfg.oci_config_file, cfg.oci_profile)
         oci.config.validate_config(oci_cfg)
     except Exception as exc:
-        logger.error("Lỗi đọc file OCI config (%s): %s", cfg.oci_config_file, exc)
+        logger.error(tr("bot_oci_cfg_err", path=cfg.oci_config_file, exc=exc))
         sys.exit(1)
 
     if args.check:
@@ -549,7 +576,9 @@ def main() -> None:
         try:
             run_check(oci_cfg, identity_client, compute_client, network_client, cfg)
         except oci.exceptions.ServiceError as exc:
-            logger.error("Lỗi OCI API [%s - %s]: %s", exc.status, exc.code, exc.message)
+            logger.error(
+                tr("bot_oci_api_err", status=exc.status, code=exc.code, msg=exc.message)
+            )
             sys.exit(1)
         return
 
@@ -562,4 +591,4 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        logger.info("Đã dừng bot theo yêu cầu người dùng (Ctrl+C).")
+        logger.info(tr("bot_ctrl_c"))

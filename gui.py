@@ -14,14 +14,21 @@ import oci
 from dotenv import dotenv_values, set_key
 
 import bot
+from i18n import (
+    LANG_CODE_TO_DISPLAY,
+    LANG_DISPLAY_TO_CODE,
+    get_lang,
+    set_lang,
+    tr,
+)
 
 APP_TITLE = "Oracle Cloud VPS Sniper"
-APP_SUBTITLE = "Always Free Auto-Provisioner"
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
 ENV_EXAMPLE_PATH = BASE_DIR / ".env.example"
 
 ENV_DEFAULTS: Dict[str, str] = {
+    "APP_LANG": "en",
     "OCI_CONFIG_FILE": "~/.oci/config",
     "OCI_PROFILE": "DEFAULT",
     "COMPARTMENT_ID": "",
@@ -94,7 +101,10 @@ class OracleBotApp(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
 
-        self.title(f"{APP_TITLE} — Open Source Edition")
+        initial_env = read_env_dict()
+        set_lang(initial_env.get("APP_LANG", "en"))
+
+        self.title(tr("app_window_title"))
         self.geometry("1120x740")
         self.minsize(960, 640)
 
@@ -103,10 +113,16 @@ class OracleBotApp(ctk.CTk):
         self.stop_event = threading.Event()
         self.worker_thread: Optional[threading.Thread] = None
         self.countdown_remaining = 0
+        self._status_state = "ready"
+        self._status_color = "#4ADE80"
+        self._status_ad = ""
 
         self.env_vars: Dict[str, tk.StringVar] = {}
         self.oci_vars: Dict[str, tk.StringVar] = {}
-        self._secret_entries: list[tuple[ctk.CTkEntry, ctk.CTkButton]] = []
+        self._secret_toggle_btns: list[tuple[ctk.CTkEntry, ctk.CTkButton]] = []
+        self._browse_btns: list[ctk.CTkButton] = []
+        self._form_labels: dict[str, ctk.CTkLabel] = {}
+        self._ph_entries: dict[str, ctk.CTkEntry] = {}
 
         self._init_variables()
         self._build_layout()
@@ -148,19 +164,20 @@ class OracleBotApp(ctk.CTk):
             font=ctk.CTkFont(size=20, weight="bold"),
             text_color=("#C74634", "#F87171"),
         ).pack(anchor="w")
-        ctk.CTkLabel(
+        self.subtitle_lbl = ctk.CTkLabel(
             brand_frame,
-            text=APP_SUBTITLE,
+            text=tr("app_subtitle"),
             font=ctk.CTkFont(size=12),
             text_color=("gray40", "gray65"),
-        ).pack(anchor="w", pady=(2, 0))
+        )
+        self.subtitle_lbl.pack(anchor="w", pady=(2, 0))
 
         self.nav_buttons: Dict[str, ctk.CTkButton] = {}
         nav_items = [
-            ("dashboard", "⚡  Điều khiển & Log"),
-            ("keys", "🔑  OCI & Keys (.env)"),
-            ("vps", "⚙  Cấu hình VPS & Notify"),
-            ("history", "📊  Lịch sử chạy"),
+            ("dashboard", tr("nav_dashboard")),
+            ("keys", tr("nav_keys")),
+            ("vps", tr("nav_vps")),
+            ("history", tr("nav_history")),
         ]
         for idx, (key, label) in enumerate(nav_items, start=1):
             btn = ctk.CTkButton(
@@ -175,24 +192,41 @@ class OracleBotApp(ctk.CTk):
             btn.grid(row=idx, column=0, padx=14, pady=4, sticky="ew")
             self.nav_buttons[key] = btn
 
-        # Sidebar bottom status + theme
+        # Sidebar bottom status + language + theme
         bottom_box = ctk.CTkFrame(self.sidebar, fg_color="transparent")
         bottom_box.grid(row=7, column=0, padx=16, pady=(8, 20), sticky="ew")
 
         self.sidebar_status_pill = ctk.CTkLabel(
             bottom_box,
-            text="● Sẵn sàng",
+            text=f"● {tr('status_ready')}",
             font=ctk.CTkFont(size=12, weight="bold"),
             text_color=("#15803D", "#4ADE80"),
         )
         self.sidebar_status_pill.pack(anchor="w", pady=(0, 10))
 
-        ctk.CTkLabel(
+        self.lang_label = ctk.CTkLabel(
             bottom_box,
-            text="Giao diện",
+            text=tr("sidebar_lang_label"),
             font=ctk.CTkFont(size=11),
             text_color=("gray40", "gray60"),
-        ).pack(anchor="w")
+        )
+        self.lang_label.pack(anchor="w")
+        self.lang_menu = ctk.CTkOptionMenu(
+            bottom_box,
+            values=["English", "Tiếng Việt"],
+            command=self._on_language_change,
+            height=30,
+        )
+        self.lang_menu.set(LANG_CODE_TO_DISPLAY.get(get_lang(), "English"))
+        self.lang_menu.pack(fill="x", pady=(4, 10))
+
+        self.theme_label = ctk.CTkLabel(
+            bottom_box,
+            text=tr("sidebar_theme_label"),
+            font=ctk.CTkFont(size=11),
+            text_color=("gray40", "gray60"),
+        )
+        self.theme_label.pack(anchor="w")
         self.theme_menu = ctk.CTkOptionMenu(
             bottom_box,
             values=["Dark", "Light", "System"],
@@ -251,13 +285,13 @@ class OracleBotApp(ctk.CTk):
         cards_row.grid_columnconfigure((0, 1, 2), weight=1, uniform="stat")
 
         self.card_status = self._make_stat_card(
-            cards_row, 0, "TRẠNG THÁI", "Sẵn sàng", "Nhấn Bắt đầu để canh VPS"
+            cards_row, 0, tr("card_status_title"), tr("status_ready"), tr("status_ready_sub")
         )
         self.card_attempts = self._make_stat_card(
-            cards_row, 1, "SỐ LẦN THỬ", "0", "Chưa chạy"
+            cards_row, 1, tr("card_attempts_title"), "0", tr("card_attempts_never")
         )
         self.card_spec = self._make_stat_card(
-            cards_row, 2, "CẤU HÌNH MỤC TIÊU", "VM.Standard.A1.Flex", "2 OCPU / 12 GB / 50 GB Boot"
+            cards_row, 2, tr("card_spec_title"), "VM.Standard.A1.Flex", "2 OCPU / 12 GB / 50 GB Boot"
         )
 
         # Action bar
@@ -266,7 +300,7 @@ class OracleBotApp(ctk.CTk):
 
         self.btn_toggle = ctk.CTkButton(
             actions,
-            text="▶  Bắt đầu canh VPS",
+            text=tr("btn_start"),
             height=40,
             width=190,
             font=ctk.CTkFont(size=14, weight="bold"),
@@ -278,7 +312,7 @@ class OracleBotApp(ctk.CTk):
 
         self.btn_check = ctk.CTkButton(
             actions,
-            text="✓  Kiểm tra cấu hình",
+            text=tr("btn_check"),
             height=40,
             width=170,
             font=ctk.CTkFont(size=13, weight="bold"),
@@ -289,23 +323,25 @@ class OracleBotApp(ctk.CTk):
         self.btn_check.pack(side="left", padx=6, pady=12)
 
         self.auto_scroll_var = tk.BooleanVar(value=True)
-        ctk.CTkCheckBox(
+        self.chk_autoscroll = ctk.CTkCheckBox(
             actions,
-            text="Tự cuộn log",
+            text=tr("chk_autoscroll"),
             variable=self.auto_scroll_var,
             font=ctk.CTkFont(size=12),
-        ).pack(side="right", padx=(6, 14), pady=12)
+        )
+        self.chk_autoscroll.pack(side="right", padx=(6, 14), pady=12)
 
-        ctk.CTkButton(
+        self.btn_clear_log = ctk.CTkButton(
             actions,
-            text="Xóa log",
+            text=tr("btn_clear_log"),
             height=34,
             width=90,
             fg_color=("gray75", "gray28"),
             hover_color=("gray65", "gray36"),
             text_color=("gray10", "gray90"),
             command=self._clear_log,
-        ).pack(side="right", padx=6, pady=12)
+        )
+        self.btn_clear_log.pack(side="right", padx=6, pady=12)
 
         # Log console
         log_box = ctk.CTkFrame(frame, corner_radius=10)
@@ -313,11 +349,12 @@ class OracleBotApp(ctk.CTk):
         log_box.grid_columnconfigure(0, weight=1)
         log_box.grid_rowconfigure(1, weight=1)
 
-        ctk.CTkLabel(
+        self.log_console_lbl = ctk.CTkLabel(
             log_box,
-            text="Nhật ký hoạt động (Live Console)",
+            text=tr("log_console_title"),
             font=ctk.CTkFont(size=13, weight="bold"),
-        ).grid(row=0, column=0, padx=14, pady=(10, 4), sticky="w")
+        )
+        self.log_console_lbl.grid(row=0, column=0, padx=14, pady=(10, 4), sticky="w")
 
         self.log_text = ctk.CTkTextbox(
             log_box,
@@ -334,18 +371,19 @@ class OracleBotApp(ctk.CTk):
 
     def _make_stat_card(
         self, parent: ctk.CTkFrame, col: int, title: str, value: str, sub: str
-    ) -> tuple[ctk.CTkLabel, ctk.CTkLabel]:
+    ) -> tuple[ctk.CTkLabel, ctk.CTkLabel, ctk.CTkLabel]:
         card = ctk.CTkFrame(parent, corner_radius=10)
         pad_l = 0 if col == 0 else 6
         pad_r = 0 if col == 2 else 6
         card.grid(row=0, column=col, sticky="ew", padx=(pad_l, pad_r))
 
-        ctk.CTkLabel(
+        title_lbl = ctk.CTkLabel(
             card,
             text=title,
             font=ctk.CTkFont(size=11, weight="bold"),
             text_color=("gray45", "gray60"),
-        ).pack(anchor="w", padx=14, pady=(12, 2))
+        )
+        title_lbl.pack(anchor="w", padx=14, pady=(12, 2))
 
         val_lbl = ctk.CTkLabel(
             card,
@@ -361,7 +399,7 @@ class OracleBotApp(ctk.CTk):
             text_color=("gray40", "gray65"),
         )
         sub_lbl.pack(anchor="w", padx=14, pady=(2, 12))
-        return val_lbl, sub_lbl
+        return val_lbl, sub_lbl, title_lbl
 
     # ------------------------------------------------------------------
     # Tab 2: OCI & Keys (.env + ~/.oci/config + .pem)
@@ -383,80 +421,96 @@ class OracleBotApp(ctk.CTk):
 
         hdr1 = ctk.CTkFrame(sec1, fg_color="transparent")
         hdr1.grid(row=0, column=0, columnspan=3, sticky="ew", padx=14, pady=(12, 6))
-        ctk.CTkLabel(
+        self.keys_sec1_lbl = ctk.CTkLabel(
             hdr1,
-            text="1. Oracle Cloud API Key & Config (~/.oci/config)",
+            text=tr("keys_sec1_title"),
             font=ctk.CTkFont(size=15, weight="bold"),
-        ).pack(side="left")
+        )
+        self.keys_sec1_lbl.pack(side="left")
 
-        ctk.CTkButton(
+        self.btn_load_oci_cfg = ctk.CTkButton(
             hdr1,
-            text="Nạp từ file config",
+            text=tr("btn_load_oci_cfg"),
             height=28,
-            width=130,
+            width=140,
             command=lambda: self._load_oci_config_into_ui(silent=False),
-        ).pack(side="right", padx=(6, 0))
-        ctk.CTkButton(
+        )
+        self.btn_load_oci_cfg.pack(side="right", padx=(6, 0))
+        self.btn_paste_preview = ctk.CTkButton(
             hdr1,
-            text="Dán Config Preview",
+            text=tr("btn_paste_preview"),
             height=28,
-            width=145,
+            width=155,
             fg_color=("#475569", "#334155"),
             hover_color=("#334155", "#1E293B"),
             command=self._open_paste_config_dialog,
-        ).pack(side="right")
+        )
+        self.btn_paste_preview.pack(side="right")
 
         self._add_form_row(
             sec1,
             1,
-            "Đường dẫn OCI Config",
+            tr("lbl_oci_config_file"),
             self.env_vars["OCI_CONFIG_FILE"],
             browse_cmd=self._browse_oci_config,
+            label_key="lbl_oci_config_file",
         )
-        self._add_form_row(sec1, 2, "OCI Profile", self.env_vars["OCI_PROFILE"])
+        self._add_form_row(
+            sec1,
+            2,
+            tr("lbl_oci_profile"),
+            self.env_vars["OCI_PROFILE"],
+            label_key="lbl_oci_profile",
+        )
         self._add_form_row(
             sec1,
             3,
-            "User OCID",
+            tr("lbl_user_ocid"),
             self.oci_vars["user"],
             placeholder="ocid1.user.oc1..aaaa...",
+            label_key="lbl_user_ocid",
         )
         self._add_form_row(
             sec1,
             4,
-            "Fingerprint",
+            tr("lbl_fingerprint"),
             self.oci_vars["fingerprint"],
             placeholder="aa:bb:cc:dd:...",
+            label_key="lbl_fingerprint",
         )
         self._add_form_row(
             sec1,
             5,
-            "Tenancy OCID",
+            tr("lbl_tenancy_ocid"),
             self.oci_vars["tenancy"],
             placeholder="ocid1.tenancy.oc1..aaaa...",
+            label_key="lbl_tenancy_ocid",
         )
         self._add_form_row(
             sec1,
             6,
-            "Region",
+            tr("lbl_region"),
             self.oci_vars["region"],
             placeholder="ap-singapore-1",
+            label_key="lbl_region",
         )
         self._add_form_row(
             sec1,
             7,
-            "File Private Key (.pem)",
+            tr("lbl_pem_file"),
             self.oci_vars["key_file"],
             placeholder="~/.oci/oci_api_key.pem",
             browse_cmd=self._browse_pem_file,
+            label_key="lbl_pem_file",
         )
 
-        ctk.CTkLabel(
+        self.lbl_pem_paste = ctk.CTkLabel(
             sec1,
-            text="Dán Private Key (.pem) nếu muốn tạo/ghi file mới (tùy chọn):",
+            text=tr("lbl_pem_paste"),
             font=ctk.CTkFont(size=12),
             text_color=("gray35", "gray70"),
-        ).grid(row=8, column=0, columnspan=3, padx=14, pady=(8, 4), sticky="w")
+        )
+        self.lbl_pem_paste.grid(row=8, column=0, columnspan=3, padx=14, pady=(8, 4), sticky="w")
 
         self.pem_textbox = ctk.CTkTextbox(
             sec1,
@@ -466,61 +520,63 @@ class OracleBotApp(ctk.CTk):
         )
         self.pem_textbox.grid(row=9, column=0, columnspan=3, padx=14, pady=(0, 10), sticky="ew")
 
-        ctk.CTkButton(
+        self.btn_save_oci_cfg = ctk.CTkButton(
             sec1,
-            text="💾  Lưu ~/.oci/config & Private Key",
+            text=tr("btn_save_oci_cfg"),
             height=36,
             fg_color=("#0284C7", "#0369A1"),
             hover_color=("#0369A1", "#075985"),
             font=ctk.CTkFont(size=13, weight="bold"),
             command=self._save_oci_config_and_key,
-        ).grid(row=10, column=0, columnspan=3, padx=14, pady=(0, 14), sticky="e")
+        )
+        self.btn_save_oci_cfg.grid(row=10, column=0, columnspan=3, padx=14, pady=(0, 14), sticky="e")
 
         # --- Section 2: OCIDs & SSH Key (.env) ---
         sec2 = ctk.CTkFrame(scroll, corner_radius=10)
         sec2.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 10))
         sec2.grid_columnconfigure(1, weight=1)
 
-        ctk.CTkLabel(
+        self.keys_sec2_lbl = ctk.CTkLabel(
             sec2,
-            text="2. Thông số tài nguyên & SSH Key (.env)",
+            text=tr("keys_sec2_title"),
             font=ctk.CTkFont(size=15, weight="bold"),
-        ).grid(row=0, column=0, columnspan=3, padx=14, pady=(12, 8), sticky="w")
+        )
+        self.keys_sec2_lbl.grid(row=0, column=0, columnspan=3, padx=14, pady=(12, 8), sticky="w")
 
-        self._add_form_row(
+        self._ph_entries["ph_compartment"] = self._add_form_row(
             sec2,
             1,
             "COMPARTMENT_ID",
             self.env_vars["COMPARTMENT_ID"],
-            placeholder="ocid1.tenancy.oc1..aaaa... (hoặc compartment OCID)",
+            placeholder=tr("ph_compartment"),
         )
-        self._add_form_row(
+        self._ph_entries["ph_subnet"] = self._add_form_row(
             sec2,
             2,
             "SUBNET_ID",
             self.env_vars["SUBNET_ID"],
-            placeholder="ocid1.subnet.oc1.ap-singapore-1.aaaa...",
+            placeholder=tr("ph_subnet"),
         )
-        self._add_form_row(
+        self._ph_entries["ph_image"] = self._add_form_row(
             sec2,
             3,
             "IMAGE_ID",
             self.env_vars["IMAGE_ID"],
-            placeholder="ocid1.image.oc1.ap-singapore-1.aaaa...",
+            placeholder=tr("ph_image"),
         )
-        self._add_form_row(
+        self._ph_entries["ph_ad"] = self._add_form_row(
             sec2,
             4,
             "AVAILABILITY_DOMAIN",
             self.env_vars["AVAILABILITY_DOMAIN"],
-            placeholder="AUTO (hoặc UocY:AP-SINGAPORE-1-AD-1)",
+            placeholder=tr("ph_ad"),
         )
-        self._add_form_row(
+        self._ph_entries["ph_ssh"] = self._add_form_row(
             sec2,
             5,
             "SSH_PUBLIC_KEY",
             self.env_vars["SSH_PUBLIC_KEY"],
-            placeholder="ssh-ed25519 AAAA... user@pc",
+            placeholder=tr("ph_ssh"),
             browse_cmd=self._browse_ssh_pub,
             is_secret=True,
         )
@@ -533,163 +589,17 @@ class OracleBotApp(ctk.CTk):
         )
         self.keys_save_status.pack(side="left", padx=6)
 
-        ctk.CTkButton(
+        self.btn_save_env_keys = ctk.CTkButton(
             save_bar,
-            text="💾  Lưu cấu hình (.env)",
+            text=tr("btn_save_env"),
             height=40,
             width=200,
             font=ctk.CTkFont(size=14, weight="bold"),
             fg_color=("#16A34A", "#15803D"),
             hover_color=("#15803D", "#166534"),
             command=self._save_env_from_ui,
-        ).pack(side="right")
-
-    # ------------------------------------------------------------------
-    # Tab 4: Run History
-    # ------------------------------------------------------------------
-    def _build_history_tab(self) -> None:
-        frame = ctk.CTkFrame(self.main_area, fg_color="transparent")
-        frame.grid_columnconfigure(0, weight=1)
-        frame.grid_rowconfigure(2, weight=1)
-        self.frames["history"] = frame
-
-        cards_row = ctk.CTkFrame(frame, fg_color="transparent")
-        cards_row.grid(row=0, column=0, sticky="ew", pady=(0, 14))
-        cards_row.grid_columnconfigure((0, 1, 2), weight=1, uniform="hstat")
-
-        self.hist_total_attempts = self._make_stat_card(
-            cards_row, 0, "TỔNG SỐ LẦN THỬ", "0", "Tích lũy tất cả phiên"
         )
-        self.hist_total_time = self._make_stat_card(
-            cards_row, 1, "TỔNG THỜI GIAN CANH", "0s", "Tổng thời gian đã chạy"
-        )
-        self.hist_last_time = self._make_stat_card(
-            cards_row, 2, "LẦN THỬ GẦN NHẤT", "Chưa có", "Lưu tự động tại history.json"
-        )
-
-        actions = ctk.CTkFrame(frame, corner_radius=10)
-        actions.grid(row=1, column=0, sticky="ew", pady=(0, 14))
-
-        ctk.CTkLabel(
-            actions,
-            text="Lịch sử các phiên chạy gần đây (tối đa 100 phiên)",
-            font=ctk.CTkFont(size=13, weight="bold"),
-        ).pack(side="left", padx=14, pady=12)
-
-        ctk.CTkButton(
-            actions,
-            text="🗑  Xóa lịch sử",
-            height=34,
-            width=120,
-            fg_color=("#DC2626", "#B91C1C"),
-            hover_color=("#B91C1C", "#991B1B"),
-            command=self._clear_history_confirm,
-        ).pack(side="right", padx=(6, 14), pady=10)
-
-        ctk.CTkButton(
-            actions,
-            text="↻  Làm mới",
-            height=34,
-            width=110,
-            command=self._refresh_history_ui,
-        ).pack(side="right", padx=6, pady=10)
-
-        self.history_list = ctk.CTkScrollableFrame(frame, corner_radius=10)
-        self.history_list.grid(row=2, column=0, sticky="nsew")
-        self.history_list.grid_columnconfigure(0, weight=1)
-
-    def _refresh_history_ui(self) -> None:
-        hist = bot.load_history()
-        total_attempts = int(hist.get("total_attempts", 0))
-        total_runtime = int(hist.get("total_runtime_seconds", 0))
-        last_at = str(hist.get("last_attempt_at", "")).strip()
-        sessions = list(hist.get("sessions", []))
-
-        self.hist_total_attempts[0].configure(text=str(total_attempts))
-        self.hist_total_time[0].configure(text=bot.format_duration(total_runtime))
-        self.hist_last_time[0].configure(text=last_at if last_at else "Chưa có")
-
-        if not self._is_running():
-            self.card_attempts[0].configure(text=f"0 (Tổng: {total_attempts})")
-            self.card_attempts[1].configure(
-                text=f"Gần nhất: {last_at}" if last_at else "Chưa chạy"
-            )
-
-        for child in self.history_list.winfo_children():
-            child.destroy()
-
-        if not sessions:
-            ctk.CTkLabel(
-                self.history_list,
-                text="Chưa có dữ liệu lịch sử. Hãy chạy bot để bắt đầu ghi nhận.",
-                font=ctk.CTkFont(size=13),
-                text_color=("gray45", "gray60"),
-            ).pack(pady=30)
-            return
-
-        badge_map = {
-            "success": ("Thành công", "#4ADE80"),
-            "stopped": ("Đã dừng", "#94A3B8"),
-            "error": ("Gặp lỗi", "#F87171"),
-            "running": ("Đang chạy", "#60A5FA"),
-        }
-
-        for idx, sess in enumerate(reversed(sessions[-50:])):
-            row = ctk.CTkFrame(self.history_list, corner_radius=8)
-            row.grid(row=idx, column=0, sticky="ew", padx=6, pady=4)
-            row.grid_columnconfigure(1, weight=1)
-
-            result_key = str(sess.get("result", "stopped"))
-            badge_text, badge_color = badge_map.get(result_key, ("Đã dừng", "#94A3B8"))
-
-            ctk.CTkLabel(
-                row,
-                text=f"● {badge_text}",
-                font=ctk.CTkFont(size=12, weight="bold"),
-                text_color=badge_color,
-                width=110,
-                anchor="w",
-            ).grid(row=0, column=0, padx=(12, 8), pady=(10, 2), sticky="w")
-
-            started = sess.get("started_at", "?")
-            ended = sess.get("ended_at", "?")
-            duration = bot.format_duration(int(sess.get("duration_seconds", 0)))
-            attempts = int(sess.get("attempts", 0))
-
-            ctk.CTkLabel(
-                row,
-                text=f"{started}  →  {ended}   ({duration})",
-                font=ctk.CTkFont(size=12, weight="bold"),
-                anchor="w",
-            ).grid(row=0, column=1, padx=4, pady=(10, 2), sticky="w")
-
-            ctk.CTkLabel(
-                row,
-                text=f"{attempts} lần thử",
-                font=ctk.CTkFont(size=12, weight="bold"),
-                text_color=("#1D4ED8", "#93C5FD"),
-            ).grid(row=0, column=2, padx=(8, 12), pady=(10, 2), sticky="e")
-
-            name = sess.get("display_name", "")
-            shape = sess.get("shape", "")
-            note = sess.get("note", "")
-            sub_parts = [p for p in (name, shape, note) if p]
-            ctk.CTkLabel(
-                row,
-                text=" • ".join(sub_parts) if sub_parts else "—",
-                font=ctk.CTkFont(size=11),
-                text_color=("gray40", "gray65"),
-                anchor="w",
-            ).grid(row=1, column=0, columnspan=3, padx=12, pady=(0, 8), sticky="w")
-
-    def _clear_history_confirm(self) -> None:
-        if messagebox.askyesno(
-            "Xóa lịch sử",
-            "Bạn có chắc muốn xóa toàn bộ lịch sử số lần thử và thời gian chạy?",
-        ):
-            bot.clear_history()
-            self._refresh_history_ui()
-            bot.logger.info("Đã xóa toàn bộ lịch sử chạy.")
+        self.btn_save_env_keys.pack(side="right")
 
     # ------------------------------------------------------------------
     # Tab 3: VPS Specs & Notifications
@@ -709,11 +619,12 @@ class OracleBotApp(ctk.CTk):
         sec1.grid(row=0, column=0, sticky="ew", padx=6, pady=(6, 12))
         sec1.grid_columnconfigure(1, weight=1)
 
-        ctk.CTkLabel(
+        self.vps_sec1_lbl = ctk.CTkLabel(
             sec1,
-            text="1. Cấu hình phần cứng VPS & Chu kỳ thử lại",
+            text=tr("vps_sec1_title"),
             font=ctk.CTkFont(size=15, weight="bold"),
-        ).grid(row=0, column=0, columnspan=3, padx=14, pady=(12, 8), sticky="w")
+        )
+        self.vps_sec1_lbl.grid(row=0, column=0, columnspan=3, padx=14, pady=(12, 8), sticky="w")
 
         self._add_form_row(sec1, 1, "DISPLAY_NAME", self.env_vars["DISPLAY_NAME"])
 
@@ -747,19 +658,21 @@ class OracleBotApp(ctk.CTk):
 
         hdr2 = ctk.CTkFrame(sec2, fg_color="transparent")
         hdr2.grid(row=0, column=0, columnspan=3, sticky="ew", padx=14, pady=(12, 8))
-        ctk.CTkLabel(
+        self.vps_sec2_lbl = ctk.CTkLabel(
             hdr2,
-            text="2. Thông báo Telegram / Discord (Tùy chọn)",
+            text=tr("vps_sec2_title"),
             font=ctk.CTkFont(size=15, weight="bold"),
-        ).pack(side="left")
+        )
+        self.vps_sec2_lbl.pack(side="left")
 
-        ctk.CTkButton(
+        self.btn_test_notify = ctk.CTkButton(
             hdr2,
-            text="🔔  Gửi thử thông báo",
+            text=tr("btn_test_notify"),
             height=30,
-            width=160,
+            width=185,
             command=self._test_notify_async,
-        ).pack(side="right")
+        )
+        self.btn_test_notify.pack(side="right")
 
         self._add_form_row(
             sec2,
@@ -786,16 +699,17 @@ class OracleBotApp(ctk.CTk):
         )
         self.vps_save_status.pack(side="left", padx=6)
 
-        ctk.CTkButton(
+        self.btn_save_env_vps = ctk.CTkButton(
             save_bar,
-            text="💾  Lưu cấu hình (.env)",
+            text=tr("btn_save_env"),
             height=40,
             width=200,
             font=ctk.CTkFont(size=14, weight="bold"),
             fg_color=("#16A34A", "#15803D"),
             hover_color=("#15803D", "#166534"),
             command=self._save_env_from_ui,
-        ).pack(side="right")
+        )
+        self.btn_save_env_vps.pack(side="right")
 
     # ------------------------------------------------------------------
     # Tab 4: Run History
@@ -811,41 +725,56 @@ class OracleBotApp(ctk.CTk):
         cards_row.grid_columnconfigure((0, 1, 2), weight=1, uniform="hstat")
 
         self.hist_total_attempts = self._make_stat_card(
-            cards_row, 0, "TỔNG SỐ LẦN THỬ", "0", "Tích lũy tất cả phiên"
+            cards_row,
+            0,
+            tr("hist_total_attempts_title"),
+            "0",
+            tr("hist_total_attempts_sub"),
         )
         self.hist_total_time = self._make_stat_card(
-            cards_row, 1, "TỔNG THỜI GIAN CANH", "0s", "Tổng thời gian đã chạy"
+            cards_row,
+            1,
+            tr("hist_total_time_title"),
+            "0s",
+            tr("hist_total_time_sub"),
         )
         self.hist_last_time = self._make_stat_card(
-            cards_row, 2, "LẦN THỬ GẦN NHẤT", "Chưa có", "Lưu tự động tại history.json"
+            cards_row,
+            2,
+            tr("hist_last_time_title"),
+            tr("hist_none"),
+            tr("hist_last_time_sub"),
         )
 
         actions = ctk.CTkFrame(frame, corner_radius=10)
         actions.grid(row=1, column=0, sticky="ew", pady=(0, 14))
 
-        ctk.CTkLabel(
+        self.hist_list_lbl = ctk.CTkLabel(
             actions,
-            text="Lịch sử các phiên chạy gần đây (tối đa 100 phiên)",
+            text=tr("hist_list_title"),
             font=ctk.CTkFont(size=13, weight="bold"),
-        ).pack(side="left", padx=14, pady=12)
+        )
+        self.hist_list_lbl.pack(side="left", padx=14, pady=12)
 
-        ctk.CTkButton(
+        self.btn_clear_history = ctk.CTkButton(
             actions,
-            text="🗑  Xóa lịch sử",
+            text=tr("btn_clear_history"),
             height=34,
-            width=120,
+            width=130,
             fg_color=("#DC2626", "#B91C1C"),
             hover_color=("#B91C1C", "#991B1B"),
             command=self._clear_history_confirm,
-        ).pack(side="right", padx=(6, 14), pady=10)
+        )
+        self.btn_clear_history.pack(side="right", padx=(6, 14), pady=10)
 
-        ctk.CTkButton(
+        self.btn_refresh_history = ctk.CTkButton(
             actions,
-            text="↻  Làm mới",
+            text=tr("btn_refresh"),
             height=34,
             width=110,
             command=self._refresh_history_ui,
-        ).pack(side="right", padx=6, pady=10)
+        )
+        self.btn_refresh_history.pack(side="right", padx=6, pady=10)
 
         self.history_list = ctk.CTkScrollableFrame(frame, corner_radius=10)
         self.history_list.grid(row=2, column=0, sticky="nsew")
@@ -860,12 +789,16 @@ class OracleBotApp(ctk.CTk):
 
         self.hist_total_attempts[0].configure(text=str(total_attempts))
         self.hist_total_time[0].configure(text=bot.format_duration(total_runtime))
-        self.hist_last_time[0].configure(text=last_at if last_at else "Chưa có")
+        self.hist_last_time[0].configure(text=last_at if last_at else tr("hist_none"))
 
         if not self._is_running():
-            self.card_attempts[0].configure(text=f"0 (Tổng: {total_attempts})")
+            self.card_attempts[0].configure(
+                text=tr("card_attempts_total", count=0, total=total_attempts)
+            )
             self.card_attempts[1].configure(
-                text=f"Gần nhất: {last_at}" if last_at else "Chưa chạy"
+                text=tr("card_attempts_last", ts=last_at)
+                if last_at
+                else tr("card_attempts_never")
             )
 
         for child in self.history_list.winfo_children():
@@ -874,17 +807,17 @@ class OracleBotApp(ctk.CTk):
         if not sessions:
             ctk.CTkLabel(
                 self.history_list,
-                text="Chưa có dữ liệu lịch sử. Hãy chạy bot để bắt đầu ghi nhận.",
+                text=tr("hist_empty"),
                 font=ctk.CTkFont(size=13),
                 text_color=("gray45", "gray60"),
             ).pack(pady=30)
             return
 
         badge_map = {
-            "success": ("Thành công", "#4ADE80"),
-            "stopped": ("Đã dừng", "#94A3B8"),
-            "error": ("Gặp lỗi", "#F87171"),
-            "running": ("Đang chạy", "#60A5FA"),
+            "success": (tr("hist_badge_success"), "#4ADE80"),
+            "stopped": (tr("hist_badge_stopped"), "#94A3B8"),
+            "error": (tr("hist_badge_error"), "#F87171"),
+            "running": (tr("hist_badge_running"), "#60A5FA"),
         }
 
         for idx, sess in enumerate(reversed(sessions[-50:])):
@@ -893,7 +826,9 @@ class OracleBotApp(ctk.CTk):
             row.grid_columnconfigure(1, weight=1)
 
             result_key = str(sess.get("result", "stopped"))
-            badge_text, badge_color = badge_map.get(result_key, ("Đã dừng", "#94A3B8"))
+            badge_text, badge_color = badge_map.get(
+                result_key, (tr("hist_badge_stopped"), "#94A3B8")
+            )
 
             ctk.CTkLabel(
                 row,
@@ -918,7 +853,7 @@ class OracleBotApp(ctk.CTk):
 
             ctk.CTkLabel(
                 row,
-                text=f"{attempts} lần thử",
+                text=tr("hist_attempts_unit", count=attempts),
                 font=ctk.CTkFont(size=12, weight="bold"),
                 text_color=("#1D4ED8", "#93C5FD"),
             ).grid(row=0, column=2, padx=(8, 12), pady=(10, 2), sticky="e")
@@ -937,12 +872,12 @@ class OracleBotApp(ctk.CTk):
 
     def _clear_history_confirm(self) -> None:
         if messagebox.askyesno(
-            "Xóa lịch sử",
-            "Bạn có chắc muốn xóa toàn bộ lịch sử số lần thử và thời gian chạy?",
+            tr("hist_clear_title"),
+            tr("hist_clear_confirm"),
         ):
             bot.clear_history()
             self._refresh_history_ui()
-            bot.logger.info("Đã xóa toàn bộ lịch sử chạy.")
+            bot.logger.info(tr("hist_cleared_log"))
 
     def _add_form_row(
         self,
@@ -953,14 +888,18 @@ class OracleBotApp(ctk.CTk):
         placeholder: str = "",
         browse_cmd=None,
         is_secret: bool = False,
+        label_key: Optional[str] = None,
     ) -> ctk.CTkEntry:
-        ctk.CTkLabel(
+        lbl = ctk.CTkLabel(
             parent,
             text=label,
             font=ctk.CTkFont(size=12, weight="bold"),
             width=195,
             anchor="w",
-        ).grid(row=row, column=0, padx=(14, 10), pady=6, sticky="w")
+        )
+        lbl.grid(row=row, column=0, padx=(14, 10), pady=6, sticky="w")
+        if label_key:
+            self._form_labels[label_key] = lbl
 
         entry = ctk.CTkEntry(
             parent,
@@ -985,7 +924,7 @@ class OracleBotApp(ctk.CTk):
             if is_secret:
                 toggle_btn = ctk.CTkButton(
                     btn_wrap,
-                    text="Hiện",
+                    text=tr("btn_show"),
                     width=56,
                     height=32,
                     fg_color=("gray75", "gray28"),
@@ -996,14 +935,17 @@ class OracleBotApp(ctk.CTk):
                     command=lambda e=entry, b=toggle_btn: self._toggle_secret(e, b)
                 )
                 toggle_btn.pack(side="left", padx=(0, 4 if browse_cmd else 0))
+                self._secret_toggle_btns.append((entry, toggle_btn))
             if browse_cmd is not None:
-                ctk.CTkButton(
+                browse_btn = ctk.CTkButton(
                     btn_wrap,
-                    text="Chọn...",
+                    text=tr("btn_browse"),
                     width=74,
                     height=32,
                     command=browse_cmd,
-                ).pack(side="left")
+                )
+                browse_btn.pack(side="left")
+                self._browse_btns.append(browse_btn)
 
         return entry
 
@@ -1011,10 +953,10 @@ class OracleBotApp(ctk.CTk):
     def _toggle_secret(entry: ctk.CTkEntry, btn: ctk.CTkButton) -> None:
         if entry.cget("show") == "•":
             entry.configure(show="")
-            btn.configure(text="Ẩn")
+            btn.configure(text=tr("btn_hide"))
         else:
             entry.configure(show="•")
-            btn.configure(text="Hiện")
+            btn.configure(text=tr("btn_show"))
 
     # ------------------------------------------------------------------
     # Config & Key Persistence
@@ -1042,12 +984,12 @@ class OracleBotApp(ctk.CTk):
         try:
             write_env_dict(values)
             self._refresh_spec_card()
-            msg = f"✓ Đã lưu cấu hình vào {ENV_PATH.name}"
+            msg = tr("save_env_ok", name=ENV_PATH.name)
             self.keys_save_status.configure(text=msg, text_color=("#15803D", "#4ADE80"))
             self.vps_save_status.configure(text=msg, text_color=("#15803D", "#4ADE80"))
-            bot.logger.info("Đã lưu cấu hình mới vào .env")
+            bot.logger.info(tr("save_env_log"))
         except Exception as exc:
-            messagebox.showerror("Lỗi lưu .env", str(exc))
+            messagebox.showerror(tr("err_save_env_title"), str(exc))
 
     def _load_oci_config_into_ui(self, silent: bool = False) -> None:
         cfg_path = Path(
@@ -1057,8 +999,8 @@ class OracleBotApp(ctk.CTk):
         if not cfg_path.exists():
             if not silent:
                 messagebox.showwarning(
-                    "Chưa có file OCI config",
-                    f"Không tìm thấy file:\n{cfg_path}\n\nBạn có thể nhập thông tin và bấm 'Lưu ~/.oci/config & Private Key'.",
+                    tr("warn_no_oci_title"),
+                    tr("warn_no_oci_msg", path=cfg_path),
                 )
             return
 
@@ -1068,8 +1010,8 @@ class OracleBotApp(ctk.CTk):
             if profile not in parser:
                 if not silent:
                     messagebox.showwarning(
-                        "Không tìm thấy Profile",
-                        f"Profile [{profile}] không tồn tại trong {cfg_path}.",
+                        tr("warn_no_profile_title"),
+                        tr("warn_no_profile_msg", profile=profile, path=cfg_path),
                     )
                 return
             sec = parser[profile]
@@ -1077,10 +1019,10 @@ class OracleBotApp(ctk.CTk):
                 if key in sec:
                     self.oci_vars[key].set(sec[key])
             if not silent:
-                bot.logger.info("Đã nạp OCI config [%s] từ %s", profile, cfg_path)
+                bot.logger.info(tr("log_loaded_oci", profile=profile, path=cfg_path))
         except Exception as exc:
             if not silent:
-                messagebox.showerror("Lỗi đọc OCI config", str(exc))
+                messagebox.showerror(tr("err_read_oci_title"), str(exc))
 
     def _save_oci_config_and_key(self) -> None:
         cfg_path = Path(
@@ -1097,8 +1039,8 @@ class OracleBotApp(ctk.CTk):
 
         if not all([user, fingerprint, tenancy, region]):
             messagebox.showwarning(
-                "Thiếu thông tin",
-                "Vui lòng điền đủ User OCID, Fingerprint, Tenancy OCID và Region.",
+                tr("warn_missing_fields_title"),
+                tr("warn_missing_fields_msg"),
             )
             return
 
@@ -1129,23 +1071,23 @@ class OracleBotApp(ctk.CTk):
             if not comp or "xxxx" in comp:
                 self.env_vars["COMPARTMENT_ID"].set(tenancy)
 
-            bot.logger.info("Đã lưu OCI config [%s] tại %s", profile, cfg_path)
+            bot.logger.info(tr("log_saved_oci", profile=profile, path=cfg_path))
             messagebox.showinfo(
-                "Thành công",
-                f"Đã lưu profile [{profile}] vào:\n{cfg_path}",
+                tr("info_saved_oci_title"),
+                tr("info_saved_oci_msg", profile=profile, path=cfg_path),
             )
         except Exception as exc:
-            messagebox.showerror("Lỗi lưu OCI config", str(exc))
+            messagebox.showerror(tr("err_save_oci_title"), str(exc))
 
     def _open_paste_config_dialog(self) -> None:
         dialog = ctk.CTkToplevel(self)
-        dialog.title("Dán OCI Configuration File Preview")
+        dialog.title(tr("dlg_paste_title"))
         dialog.geometry("580x380")
         dialog.grab_set()
 
         ctk.CTkLabel(
             dialog,
-            text="Dán đoạn Configuration file preview từ Oracle Cloud Console:",
+            text=tr("dlg_paste_label"),
             font=ctk.CTkFont(size=13, weight="bold"),
         ).pack(anchor="w", padx=16, pady=(14, 6))
 
@@ -1164,11 +1106,11 @@ class OracleBotApp(ctk.CTk):
                 if m:
                     self.oci_vars[key].set(m.group(1).strip())
             dialog.destroy()
-            bot.logger.info("Đã phân tích đoạn OCI Config Preview vào biểu mẫu.")
+            bot.logger.info(tr("log_parsed_preview"))
 
         ctk.CTkButton(
             dialog,
-            text="Áp dụng vào biểu mẫu",
+            text=tr("dlg_paste_apply"),
             height=36,
             font=ctk.CTkFont(size=13, weight="bold"),
             command=apply_preview,
@@ -1179,7 +1121,7 @@ class OracleBotApp(ctk.CTk):
     # ------------------------------------------------------------------
     def _browse_oci_config(self) -> None:
         path = filedialog.askopenfilename(
-            title="Chọn file OCI config",
+            title=tr("fd_choose_oci"),
             initialdir=str(Path.home() / ".oci"),
         )
         if path:
@@ -1188,7 +1130,7 @@ class OracleBotApp(ctk.CTk):
 
     def _browse_pem_file(self) -> None:
         path = filedialog.askopenfilename(
-            title="Chọn Private Key (.pem)",
+            title=tr("fd_choose_pem"),
             initialdir=str(Path.home() / ".oci"),
             filetypes=[("PEM Private Key", "*.pem"), ("All files", "*.*")],
         )
@@ -1197,7 +1139,7 @@ class OracleBotApp(ctk.CTk):
 
     def _browse_ssh_pub(self) -> None:
         path = filedialog.askopenfilename(
-            title="Chọn SSH Public Key (.pub)",
+            title=tr("fd_choose_ssh"),
             initialdir=str(Path.home() / ".ssh"),
             filetypes=[("SSH Public Key", "*.pub"), ("All files", "*.*")],
         )
@@ -1206,7 +1148,7 @@ class OracleBotApp(ctk.CTk):
                 content = Path(path).read_text(encoding="utf-8").strip()
                 self.env_vars["SSH_PUBLIC_KEY"].set(content)
             except Exception as exc:
-                messagebox.showerror("Lỗi đọc SSH key", str(exc))
+                messagebox.showerror(tr("err_read_ssh_title"), str(exc))
 
     # ------------------------------------------------------------------
     # Bot Control & Background Tasks
@@ -1217,8 +1159,8 @@ class OracleBotApp(ctk.CTk):
     def _toggle_bot(self) -> None:
         if self._is_running():
             self.stop_event.set()
-            self.btn_toggle.configure(state="disabled", text="Đang dừng...")
-            self._set_status_badge("Đang dừng...", "#FBBF24", "Đang chờ luồng kết thúc")
+            self.btn_toggle.configure(state="disabled", text=tr("btn_stopping"))
+            self._set_status_badge("stopping", "#FBBF24", tr("status_stopping_sub"))
             return
 
         self._save_env_from_ui()
@@ -1227,19 +1169,19 @@ class OracleBotApp(ctk.CTk):
             oci_cfg = oci.config.from_file(cfg.oci_config_file, cfg.oci_profile)
             oci.config.validate_config(oci_cfg)
         except Exception as exc:
-            messagebox.showerror("Lỗi cấu hình", str(exc))
-            bot.logger.error("Lỗi cấu hình trước khi chạy: %s", exc)
+            messagebox.showerror(tr("err_config_title"), str(exc))
+            bot.logger.error(tr("log_config_err_before_run", err=exc))
             return
 
         self.stop_event.clear()
         self.countdown_remaining = 0
         self.btn_toggle.configure(
-            text="■  Dừng bot",
+            text=tr("btn_stop"),
             fg_color=("#DC2626", "#B91C1C"),
             hover_color=("#B91C1C", "#991B1B"),
         )
         self.btn_check.configure(state="disabled")
-        self._set_status_badge("Đang chạy", "#4ADE80", "Đang kết nối Oracle Cloud...")
+        self._set_status_badge("running", "#4ADE80", tr("status_running_connecting"))
 
         def worker() -> None:
             try:
@@ -1250,7 +1192,7 @@ class OracleBotApp(ctk.CTk):
                     on_status=lambda payload: self.status_queue.put(payload),
                 )
             except Exception as exc:
-                bot.logger.error("Lỗi không mong muốn: %s", exc)
+                bot.logger.error(tr("log_unexpected_err", err=exc))
                 self.status_queue.put({"state": "error", "message": str(exc)})
             finally:
                 self.status_queue.put({"state": "finished"})
@@ -1262,8 +1204,8 @@ class OracleBotApp(ctk.CTk):
         if self._is_running():
             return
         self._save_env_from_ui()
-        self.btn_check.configure(state="disabled", text="Đang kiểm tra...")
-        self._set_status_badge("Đang kiểm tra", "#60A5FA", "Đang xác thực OCI API...")
+        self.btn_check.configure(state="disabled", text=tr("btn_checking"))
+        self._set_status_badge("checking", "#60A5FA", tr("status_checking_sub"))
 
         def worker() -> None:
             try:
@@ -1276,7 +1218,7 @@ class OracleBotApp(ctk.CTk):
                 bot.run_check(oci_cfg, identity_client, compute_client, network_client, cfg)
                 self.status_queue.put({"state": "check_ok"})
             except Exception as exc:
-                bot.logger.error("Kiểm tra thất bại: %s", exc)
+                bot.logger.error(tr("log_check_failed", err=exc))
                 self.status_queue.put({"state": "check_err", "message": str(exc)})
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1287,10 +1229,10 @@ class OracleBotApp(ctk.CTk):
         def worker() -> None:
             try:
                 cfg = bot.load_config(str(ENV_PATH))
-                bot.notify(cfg, "[Oracle Bot] Tin nhắn kiểm tra từ giao diện GUI!")
-                bot.logger.info("Đã gửi thông báo thử nghiệm (kiểm tra Telegram/Discord).")
+                bot.notify(cfg, tr("notify_test_msg"))
+                bot.logger.info(tr("log_test_notify_sent"))
             except Exception as exc:
-                bot.logger.warning("Không thể gửi thử thông báo: %s", exc)
+                bot.logger.warning(tr("log_test_notify_fail", err=exc))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1300,7 +1242,16 @@ class OracleBotApp(ctk.CTk):
     def _poll_queues(self) -> None:
         while not self.log_queue.empty():
             level, msg = self.log_queue.get_nowait()
-            tag = "SUCCESS" if "THÀNH CÔNG" in msg or "sẵn sàng!" in msg else level
+            is_success = any(
+                marker in msg
+                for marker in (
+                    "THÀNH CÔNG",
+                    "sẵn sàng!",
+                    "CREATED SUCCESSFULLY",
+                    "Configuration is ready!",
+                )
+            )
+            tag = "SUCCESS" if is_success else level
             if tag not in ("INFO", "WARNING", "ERROR", "SUCCESS"):
                 tag = "INFO"
             self._append_log(msg, tag)
@@ -1319,14 +1270,18 @@ class OracleBotApp(ctk.CTk):
         if attempt is not None:
             ad = payload.get("ad", "")
             if total_attempts is not None:
-                self.card_attempts[0].configure(text=f"{attempt} (Tổng: {total_attempts})")
+                self.card_attempts[0].configure(
+                    text=tr("card_attempts_total", count=attempt, total=total_attempts)
+                )
             else:
                 self.card_attempts[0].configure(text=str(attempt))
             sub_parts = []
             if ad:
                 sub_parts.append(f"AD: {ad}")
             if elapsed_seconds is not None:
-                sub_parts.append(f"Đã chạy: {bot.format_duration(int(elapsed_seconds))}")
+                sub_parts.append(
+                    tr("card_attempts_elapsed", dur=bot.format_duration(int(elapsed_seconds)))
+                )
             if sub_parts:
                 self.card_attempts[1].configure(text=" • ".join(sub_parts))
 
@@ -1335,46 +1290,154 @@ class OracleBotApp(ctk.CTk):
 
         if state == "running":
             self.countdown_remaining = 0
-            self._set_status_badge("Đang thử tạo", "#4ADE80", f"Đang gọi API tại {payload.get('ad', '')}")
+            self._status_ad = str(payload.get("ad", ""))
+            self._set_status_badge(
+                "trying", "#4ADE80", tr("status_trying_ad", ad=self._status_ad)
+            )
         elif state == "sleeping":
             wait_sec = int(payload.get("wait_seconds", 0))
             self.countdown_remaining = wait_sec
-            self._set_status_badge("Đang nghỉ", "#FBBF24", f"Thử lại sau {wait_sec}s")
+            self._set_status_badge(
+                "sleeping", "#FBBF24", tr("status_retry_in", sec=wait_sec)
+            )
         elif state == "success":
             self.countdown_remaining = 0
-            self._set_status_badge("Thành công!", "#4ADE80", "Đã có VPS — kiểm tra log/IP")
+            self._set_status_badge("success", "#4ADE80", tr("status_success_sub"))
         elif state == "error":
             self.countdown_remaining = 0
-            self._set_status_badge("Gặp lỗi", "#F87171", "Kiểm tra lại cấu hình trong log")
+            self._set_status_badge("error", "#F87171", tr("status_error_sub"))
         elif state == "stopped":
             self.countdown_remaining = 0
-            self._set_status_badge("Đã dừng", "#94A3B8", "Người dùng đã dừng bot")
+            self._set_status_badge("stopped", "#94A3B8", tr("status_stopped_sub"))
         elif state == "finished":
             self.countdown_remaining = 0
             self.btn_toggle.configure(
                 state="normal",
-                text="▶  Bắt đầu canh VPS",
+                text=tr("btn_start"),
                 fg_color=("#16A34A", "#15803D"),
                 hover_color=("#15803D", "#166534"),
             )
             self.btn_check.configure(state="normal")
         elif state == "check_ok":
-            self.btn_check.configure(state="normal", text="✓  Kiểm tra cấu hình")
-            self._set_status_badge("Sẵn sàng", "#4ADE80", "Cấu hình OCI hợp lệ!")
+            self.btn_check.configure(state="normal", text=tr("btn_check"))
+            self._set_status_badge("ready", "#4ADE80", tr("status_ready_valid"))
         elif state == "check_err":
-            self.btn_check.configure(state="normal", text="✓  Kiểm tra cấu hình")
-            self._set_status_badge("Lỗi cấu hình", "#F87171", "Xem chi tiết trong log")
+            self.btn_check.configure(state="normal", text=tr("btn_check"))
+            self._set_status_badge("config_error", "#F87171", tr("status_config_error_sub"))
 
     def _tick_countdown(self) -> None:
         if self.countdown_remaining > 0 and self._is_running():
             self.countdown_remaining -= 1
-            self.card_status[1].configure(text=f"Thử lại sau {self.countdown_remaining}s")
+            self.card_status[1].configure(
+                text=tr("status_retry_in", sec=self.countdown_remaining)
+            )
         self.after(1000, self._tick_countdown)
 
-    def _set_status_badge(self, title: str, color: str, sub: str) -> None:
+    def _set_status_badge(self, state_key: str, color: str, sub: str) -> None:
+        self._status_state = state_key
+        self._status_color = color
+        title = tr(f"status_{state_key}")
         self.card_status[0].configure(text=title, text_color=color)
         self.card_status[1].configure(text=sub)
         self.sidebar_status_pill.configure(text=f"● {title}", text_color=color)
+
+    def _on_language_change(self, display_name: str) -> None:
+        code = LANG_DISPLAY_TO_CODE.get(display_name, "en")
+        set_lang(code)
+        self.env_vars["APP_LANG"].set(code)
+        if ENV_PATH.exists():
+            try:
+                set_key(str(ENV_PATH), "APP_LANG", code, quote_mode="auto")
+            except Exception:
+                pass
+        self._apply_language()
+
+    def _apply_language(self) -> None:
+        self.title(tr("app_window_title"))
+        self.subtitle_lbl.configure(text=tr("app_subtitle"))
+        self.nav_buttons["dashboard"].configure(text=tr("nav_dashboard"))
+        self.nav_buttons["keys"].configure(text=tr("nav_keys"))
+        self.nav_buttons["vps"].configure(text=tr("nav_vps"))
+        self.nav_buttons["history"].configure(text=tr("nav_history"))
+        self.lang_label.configure(text=tr("sidebar_lang_label"))
+        self.theme_label.configure(text=tr("sidebar_theme_label"))
+
+        # Dashboard
+        self.card_status[2].configure(text=tr("card_status_title"))
+        self.card_attempts[2].configure(text=tr("card_attempts_title"))
+        self.card_spec[2].configure(text=tr("card_spec_title"))
+
+        if self._is_running():
+            self.btn_toggle.configure(
+                text=tr("btn_stopping")
+                if self._status_state == "stopping"
+                else tr("btn_stop")
+            )
+        else:
+            self.btn_toggle.configure(text=tr("btn_start"))
+
+        self.btn_check.configure(
+            text=tr("btn_checking")
+            if self._status_state == "checking"
+            else tr("btn_check")
+        )
+        self.chk_autoscroll.configure(text=tr("chk_autoscroll"))
+        self.btn_clear_log.configure(text=tr("btn_clear_log"))
+        self.log_console_lbl.configure(text=tr("log_console_title"))
+
+        sub_map = {
+            "ready": tr("status_ready_sub"),
+            "stopping": tr("status_stopping_sub"),
+            "running": tr("status_running_connecting"),
+            "trying": tr("status_trying_ad", ad=self._status_ad),
+            "sleeping": tr("status_retry_in", sec=self.countdown_remaining),
+            "success": tr("status_success_sub"),
+            "error": tr("status_error_sub"),
+            "stopped": tr("status_stopped_sub"),
+            "checking": tr("status_checking_sub"),
+            "config_error": tr("status_config_error_sub"),
+        }
+        self._set_status_badge(
+            self._status_state,
+            self._status_color,
+            sub_map.get(self._status_state, tr("status_ready_sub")),
+        )
+
+        # Keys tab
+        self.keys_sec1_lbl.configure(text=tr("keys_sec1_title"))
+        self.btn_load_oci_cfg.configure(text=tr("btn_load_oci_cfg"))
+        self.btn_paste_preview.configure(text=tr("btn_paste_preview"))
+        self.lbl_pem_paste.configure(text=tr("lbl_pem_paste"))
+        self.btn_save_oci_cfg.configure(text=tr("btn_save_oci_cfg"))
+        self.keys_sec2_lbl.configure(text=tr("keys_sec2_title"))
+        self.btn_save_env_keys.configure(text=tr("btn_save_env"))
+
+        for key, lbl in self._form_labels.items():
+            lbl.configure(text=tr(key))
+        for key, entry in self._ph_entries.items():
+            entry.configure(placeholder_text=tr(key))
+        for entry, btn in self._secret_toggle_btns:
+            btn.configure(text=tr("btn_show") if entry.cget("show") == "•" else tr("btn_hide"))
+        for btn in self._browse_btns:
+            btn.configure(text=tr("btn_browse"))
+
+        # VPS tab
+        self.vps_sec1_lbl.configure(text=tr("vps_sec1_title"))
+        self.vps_sec2_lbl.configure(text=tr("vps_sec2_title"))
+        self.btn_test_notify.configure(text=tr("btn_test_notify"))
+        self.btn_save_env_vps.configure(text=tr("btn_save_env"))
+
+        # History tab
+        self.hist_total_attempts[2].configure(text=tr("hist_total_attempts_title"))
+        self.hist_total_attempts[1].configure(text=tr("hist_total_attempts_sub"))
+        self.hist_total_time[2].configure(text=tr("hist_total_time_title"))
+        self.hist_total_time[1].configure(text=tr("hist_total_time_sub"))
+        self.hist_last_time[2].configure(text=tr("hist_last_time_title"))
+        self.hist_last_time[1].configure(text=tr("hist_last_time_sub"))
+        self.hist_list_lbl.configure(text=tr("hist_list_title"))
+        self.btn_clear_history.configure(text=tr("btn_clear_history"))
+        self.btn_refresh_history.configure(text=tr("btn_refresh"))
+        self._refresh_history_ui()
 
     def _append_log(self, text: str, tag: str) -> None:
         self.log_text.configure(state="normal")
@@ -1391,8 +1454,8 @@ class OracleBotApp(ctk.CTk):
     def _on_close(self) -> None:
         if self._is_running():
             if not messagebox.askyesno(
-                "Đang chạy bot",
-                "Bot vẫn đang chạy. Bạn có chắc muốn dừng và thoát?",
+                tr("close_confirm_title"),
+                tr("close_confirm_msg"),
             ):
                 return
             self.stop_event.set()

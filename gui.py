@@ -11,7 +11,9 @@ from typing import Dict, Optional
 
 import customtkinter as ctk
 import oci
+import pystray
 from dotenv import dotenv_values, set_key
+from PIL import Image, ImageDraw
 
 import bot
 from i18n import (
@@ -47,6 +49,16 @@ ENV_DEFAULTS: Dict[str, str] = {
     "TELEGRAM_CHAT_ID": "",
     "DISCORD_WEBHOOK_URL": "",
 }
+
+
+def _create_tray_icon_image() -> Image.Image:
+    """Create a 64x64 Oracle Bot icon for the Windows system tray."""
+    size = 64
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle((4, 4, size - 4, size - 4), radius=14, fill="#C74634")
+    draw.ellipse((15, 20, size - 15, size - 20), outline="#FFFFFF", width=6)
+    return img
 
 
 class QueueLogHandler(logging.Handler):
@@ -112,6 +124,7 @@ class OracleBotApp(ctk.CTk):
         self.status_queue: queue.Queue = queue.Queue()
         self.stop_event = threading.Event()
         self.worker_thread: Optional[threading.Thread] = None
+        self._tray_icon: Optional[pystray.Icon] = None
         self.countdown_remaining = 0
         self._status_state = "ready"
         self._status_color = "#4ADE80"
@@ -321,6 +334,19 @@ class OracleBotApp(ctk.CTk):
             command=self._run_check_async,
         )
         self.btn_check.pack(side="left", padx=6, pady=12)
+
+        self.btn_tray = ctk.CTkButton(
+            actions,
+            text=tr("btn_tray"),
+            height=40,
+            width=145,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color=("gray75", "gray28"),
+            hover_color=("gray65", "gray36"),
+            text_color=("gray10", "gray90"),
+            command=self._hide_to_tray,
+        )
+        self.btn_tray.pack(side="left", padx=6, pady=12)
 
         self.auto_scroll_var = tk.BooleanVar(value=True)
         self.chk_autoscroll = ctk.CTkCheckBox(
@@ -1381,6 +1407,7 @@ class OracleBotApp(ctk.CTk):
             if self._status_state == "checking"
             else tr("btn_check")
         )
+        self.btn_tray.configure(text=tr("btn_tray"))
         self.chk_autoscroll.configure(text=tr("chk_autoscroll"))
         self.btn_clear_log.configure(text=tr("btn_clear_log"))
         self.log_console_lbl.configure(text=tr("log_console_title"))
@@ -1451,6 +1478,69 @@ class OracleBotApp(ctk.CTk):
         self.log_text.delete("1.0", "end")
         self.log_text.configure(state="disabled")
 
+    def _stop_tray_icon(self) -> None:
+        if self._tray_icon is not None:
+            icon = self._tray_icon
+            self._tray_icon = None
+            try:
+                icon.stop()
+            except Exception:
+                pass
+
+    def _hide_to_tray(self) -> None:
+        if self._tray_icon is not None:
+            return
+        self.withdraw()
+        menu = pystray.Menu(
+            pystray.MenuItem(tr("tray_show"), self._on_tray_show, default=True),
+            pystray.MenuItem(
+                lambda _item: tr("tray_toggle_stop")
+                if self._is_running()
+                else tr("tray_toggle_start"),
+                self._on_tray_toggle_bot,
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(tr("tray_exit"), self._on_tray_exit),
+        )
+        icon = pystray.Icon(
+            "OracleBot",
+            _create_tray_icon_image(),
+            tr("app_window_title"),
+            menu,
+        )
+        self._tray_icon = icon
+        threading.Thread(
+            target=icon.run, kwargs={"setup": self._on_tray_setup}, daemon=True
+        ).start()
+
+    def _on_tray_setup(self, icon: pystray.Icon) -> None:
+        icon.visible = True
+        try:
+            icon.notify(tr("tray_minimized_msg"), tr("tray_minimized_title"))
+        except Exception:
+            pass
+
+    def _on_tray_show(self, _icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+        self.after(0, self._restore_from_tray)
+
+    def _on_tray_toggle_bot(
+        self, _icon: pystray.Icon, _item: pystray.MenuItem
+    ) -> None:
+        self.after(0, self._toggle_bot)
+
+    def _on_tray_exit(self, _icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+        self.after(0, self._exit_from_tray)
+
+    def _restore_from_tray(self) -> None:
+        self._stop_tray_icon()
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+
+    def _exit_from_tray(self) -> None:
+        self._restore_from_tray()
+        self._on_close()
+
     def _on_close(self) -> None:
         if self._is_running():
             if not messagebox.askyesno(
@@ -1459,6 +1549,7 @@ class OracleBotApp(ctk.CTk):
             ):
                 return
             self.stop_event.set()
+        self._stop_tray_icon()
         self.destroy()
 
 
